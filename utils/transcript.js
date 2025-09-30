@@ -14,7 +14,7 @@ export async function fetchAllMessages(channel) {
     if (msgs.size < 100) break;
   }
 
-  // ordena do mais antigo pro mais novo
+  // ordem cronológica
   all.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
   return all;
 }
@@ -22,7 +22,7 @@ export async function fetchAllMessages(channel) {
 export async function buildTranscriptAttachment(channel, openerUserId, extraInfo = {}) {
   const msgs = await fetchAllMessages(channel);
 
-  let lines = [];
+  const lines = [];
   lines.push(`# Transcrição do Ticket: ${channel.name}`);
   lines.push(`Canal ID: ${channel.id}`);
   lines.push(`Criado em: ${channel.createdAt?.toISOString()}`);
@@ -35,13 +35,14 @@ export async function buildTranscriptAttachment(channel, openerUserId, extraInfo
     const author = m.author ? `${m.author.tag} (${m.author.id})` : 'Desconhecido';
     const ts = new Date(m.createdTimestamp).toISOString();
     const content = (m.content || '').replace(/\n/g, '\\n');
-    const attachments = m.attachments?.size ? ` [anexos: ${[...m.attachments.values()].map(a => a.url).join(', ')}]` : '';
+    const attachments = m.attachments?.size
+      ? ` [anexos: ${[...m.attachments.values()].map(a => a.url).join(', ')}]`
+      : '';
     lines.push(`[${ts}] ${author}: ${content}${attachments}`);
   }
 
   const text = lines.join('\n');
   const buf = Buffer.from(text, 'utf-8');
   const fileName = `transcript_${channel.name}_${channel.id}.txt`;
-  const attachment = new AttachmentBuilder(buf, { name: fileName });
-  return attachment;
+  return new AttachmentBuilder(buf, { name: fileName });
 }

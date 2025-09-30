@@ -6,29 +6,24 @@ import {
   PermissionFlagsBits,
   ModalBuilder,
   TextInputBuilder,
-  TextInputStyle
+  TextInputStyle,
+  EmbedBuilder
 } from 'discord.js';
 import { CONFIG } from '../config.js';
 import { buildTranscriptAttachment } from './transcript.js';
 import { canRun } from './cooldown.js';
 
-// Checagem de duplicidade: procura ticket aberto do mesmo tipo para o usuário
+// Procura ticket aberto do mesmo tipo para o usuário (por tópico com marca)
 async function hasOpenTicketOfType(guild, tipo, userId) {
-  // Verifica na categoria do tipo
   const categoryId = CONFIG.categories[tipo];
   if (!categoryId) return false;
 
-  const category = guild.channels.cache.get(categoryId);
-  if (!category) return false;
-
-  const children = category.children?.cache ?? guild.channels.cache.filter(c => c.parentId === categoryId);
-  // Critério: canal cujo tópico contenha o marcador do userId e tipo
+  // Filtra todos os canais com parentId = categoria do tipo
+  const children = guild.channels.cache.filter(c => c.parentId === categoryId && c.type === ChannelType.GuildText);
   const mark = `TICKET|${tipo}|${userId}|OPEN`;
+
   for (const [, ch] of children) {
-    if (ch.type !== ChannelType.GuildText) continue;
-    if (ch.topic && ch.topic.includes(mark)) {
-      return true;
-    }
+    if (ch.topic && ch.topic.includes(mark)) return true;
   }
   return false;
 }
@@ -63,7 +58,7 @@ async function createTicketChannel(interaction, tipo, meta = {}) {
   const user = interaction.user;
 
   const name = `${tipo}-${user.username}`.replace(/\s+/g, '-').toLowerCase();
-  const topicMark = `TICKET|${tipo}|${user.id}|OPEN`; // usado pra duplicidade
+  const topicMark = `TICKET|${tipo}|${user.id}|OPEN`;
   const parent = CONFIG.categories[tipo];
 
   const channel = await guild.channels.create({
@@ -79,82 +74,103 @@ async function createTicketChannel(interaction, tipo, meta = {}) {
     .setLabel(CONFIG.closeMode === 'delete' ? 'Fechar e Deletar' : 'Fechar e Arquivar')
     .setStyle(ButtonStyle.Danger);
 
+  const openEmbed = new EmbedBuilder()
+    .setColor(CONFIG.colors.success)
+    .setTitle('🎟️ Ticket Aberto')
+    .setDescription(`Olá <@${user.id}>, seu ticket de **${tipo}** foi aberto!`)
+    .addFields(
+      { name: 'Usuário', value: `${user.tag} (${user.id})`, inline: true },
+      { name: 'Tipo', value: tipo, inline: true },
+      { name: 'Status', value: 'Aguardando atendimento', inline: true }
+    )
+    .setTimestamp();
+
+  if (Object.keys(meta).length) {
+    const metaStr = Object.entries(meta).map(([k, v]) => `**${k}**: ${String(v)}`).join('\n');
+    openEmbed.addFields({ name: 'Detalhes', value: metaStr });
+  }
+
   await channel.send({
-    content:
-      `🎟️ **Ticket aberto:** ${tipo}\n` +
-      `👤 **Usuário:** <@${user.id}>\n` +
-      (Object.keys(meta).length ? `📝 **Detalhes:** ${Object.entries(meta).map(([k,v]) => `**${k}**: ${v}`).join(' | ')}` : '') +
-      `\n\nUm membro da staff irá atendê-lo em breve.`,
+    embeds: [openEmbed],
     components: [new ActionRowBuilder().addComponents(fecharBtn)]
   });
 
-  // Log de abertura
+  // Log de abertura (embed)
   const logs = guild.channels.cache.get(CONFIG.logsChannelId);
   if (logs?.isTextBased()) {
-    await logs.send({
-      content:
-        `🟢 **Abertura de Ticket**\n` +
-        `• Tipo: **${tipo}**\n` +
-        `• Usuário: <@${user.id}> (${user.tag})\n` +
-        `• Canal: ${channel} (${channel.id})\n` +
-        (Object.keys(meta).length ? `• Meta: ${JSON.stringify(meta)}` : '')
-    });
+    const logEmbed = new EmbedBuilder()
+      .setColor(CONFIG.colors.success)
+      .setTitle('🟢 Abertura de Ticket')
+      .addFields(
+        { name: 'Tipo', value: tipo, inline: true },
+        { name: 'Usuário', value: `<@${user.id}> (${user.tag})`, inline: true },
+        { name: 'Canal', value: `${channel} (\`${channel.id}\`)` }
+      )
+      .setTimestamp();
+
+    if (Object.keys(meta).length) {
+      logEmbed.addFields({ name: 'Meta', value: '```json\n' + JSON.stringify(meta, null, 2) + '\n```' });
+    }
+
+    await logs.send({ embeds: [logEmbed] });
   }
 
-  await interaction.reply({ content: `✅ Ticket criado: ${channel}`, ephemeral: true });
+  const confirmEmbed = new EmbedBuilder()
+    .setColor(CONFIG.colors.success)
+    .setTitle('Ticket Criado')
+    .setDescription(`Seu ticket foi criado com sucesso: ${channel}`);
+
+  await interaction.reply({ embeds: [confirmEmbed], ephemeral: true });
 }
 
-// Fechar: transcreve, loga, e arquiva ou deleta
+// Fechar: transcreve, loga e arquiva/deleta
 async function closeTicket(interaction) {
   const channel = interaction.channel;
   const guild = interaction.guild;
 
-  // Extrai infos do tópico
   const topic = channel.topic || '';
-  const parts = topic.split('|');
-  let tipo = 'desconhecido';
-  let openerId = null;
-  for (const p of parts) {
-    if (p.trim().startsWith('TICKET')) {
-      // "TICKET|tipo|userId|OPEN"
-      const s = p.trim().split('TICKET')[1]; // "" ou "|tipo|user|OPEN"
-      const raw = topic.match(/TICKET\|([^|]+)\|([^|]+)\|OPEN/);
-      if (raw) {
-        tipo = raw[1];
-        openerId = raw[2];
-      }
-      break;
-    }
-  }
+  const raw = topic.match(/TICKET\|([^|]+)\|([^|]+)\|OPEN/);
+  const tipo = raw ? raw[1] : 'desconhecido';
+  const openerId = raw ? raw[2] : null;
 
-  await interaction.deferReply({ ephemeral: true }).catch(() => {});
+  const waitingEmbed = new EmbedBuilder()
+    .setColor(CONFIG.colors.info)
+    .setTitle(CONFIG.closeMode === 'delete' ? 'Encerrando e Deletando...' : 'Encerrando e Arquivando...')
+    .setDescription('Processando transcrição e fechamento do ticket.');
+
+  await interaction.reply({ embeds: [waitingEmbed], ephemeral: true }).catch(() => {});
 
   // Transcrição
   const transcriptAttachment = await buildTranscriptAttachment(channel, openerId, { tipo });
 
-  // Envia log + transcrição
+  // Log de fechamento (embed + anexo)
   const logs = guild.channels.cache.get(CONFIG.logsChannelId);
   if (logs?.isTextBased()) {
-    await logs.send({
-      content:
-        `🔴 **Fechamento de Ticket**\n` +
-        `• Tipo: **${tipo}**\n` +
-        `• Fechado por: <@${interaction.user.id}> (${interaction.user.tag})\n` +
-        `• Canal: #${channel.name} (${channel.id})`,
-      files: [transcriptAttachment]
-    });
+    const logEmbed = new EmbedBuilder()
+      .setColor(CONFIG.colors.error)
+      .setTitle('🔴 Fechamento de Ticket')
+      .addFields(
+        { name: 'Tipo', value: tipo, inline: true },
+        { name: 'Fechado por', value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: true },
+        { name: 'Canal', value: `#${channel.name} (\`${channel.id}\`)` }
+      )
+      .setTimestamp();
+
+    await logs.send({ embeds: [logEmbed], files: [transcriptAttachment] });
   }
 
   if (CONFIG.closeMode === 'archive') {
-    // Arquivar: mover de categoria, renomear e travar envios
+    // Arquivar: mover, renomear, travar envios
     await channel.setParent(CONFIG.categories.arquivados).catch(() => {});
     await channel.setName(`closed-${channel.name}`.slice(0, 100)).catch(() => {});
     await channel.permissionOverwrites.edit(channel.guild.roles.everyone.id, { ViewChannel: false }).catch(() => {});
-    await channel.permissionOverwrites.edit(CONFIG.staffRoleId, {
-      ViewChannel: true,
-      SendMessages: false,
-      ReadMessageHistory: true
-    }).catch(() => {});
+    if (CONFIG.staffRoleId) {
+      await channel.permissionOverwrites.edit(CONFIG.staffRoleId, {
+        ViewChannel: true,
+        SendMessages: false,
+        ReadMessageHistory: true
+      }).catch(() => {});
+    }
     if (openerId) {
       await channel.permissionOverwrites.edit(openerId, {
         ViewChannel: true,
@@ -162,51 +178,63 @@ async function closeTicket(interaction) {
         ReadMessageHistory: true
       }).catch(() => {});
     }
-    // marca como fechado
     await channel.setTopic((channel.topic || '').replace('OPEN', 'CLOSED')).catch(() => {});
-    await interaction.editReply({ content: '✅ Ticket arquivado com sucesso.' }).catch(() => {});
+
+    const doneEmbed = new EmbedBuilder()
+      .setColor(CONFIG.colors.archive)
+      .setTitle('✅ Ticket Arquivado')
+      .setDescription('O ticket foi arquivado com sucesso.');
+
+    await interaction.followUp({ embeds: [doneEmbed], ephemeral: true }).catch(() => {});
   } else {
-    // Deletar
-    await interaction.editReply({ content: '🗑️ Ticket será deletado em 5 segundos...' }).catch(() => {});
-    setTimeout(() => {
-      channel.delete().catch(() => {});
-    }, 5000);
+    const deletingEmbed = new EmbedBuilder()
+      .setColor(CONFIG.colors.error)
+      .setTitle('🗑️ Ticket será deletado')
+      .setDescription('Este ticket será deletado em **5 segundos**.');
+
+    await interaction.followUp({ embeds: [deletingEmbed], ephemeral: true }).catch(() => {});
+    setTimeout(() => channel.delete().catch(() => {}), 5000);
   }
 }
 
 // ========== HANDLERS PÚBLICOS ==========
 
-export async function handleSelect(interaction, client) {
+export async function handleSelect(interaction) {
   const tipo = interaction.values?.[0];
   const guild = interaction.guild;
   const user = interaction.user;
 
   const valid = ['suporte', 'encomenda', 'parceria'];
   if (!valid.includes(tipo)) {
-    return interaction.reply({ content: 'Tipo inválido.', ephemeral: true });
+    const invalidEmbed = new EmbedBuilder()
+      .setColor(CONFIG.colors.error)
+      .setTitle('Tipo inválido');
+    return interaction.reply({ embeds: [invalidEmbed], ephemeral: true });
   }
 
   // cooldown
   const { allowed, remaining } = canRun(user.id, tipo, CONFIG.cooldownSeconds);
   if (!allowed) {
-    return interaction.reply({
-      content: `⏳ Você precisa aguardar **${remaining}s** para abrir um novo ticket de **${tipo}**.`,
-      ephemeral: true
-    });
+    const cdEmbed = new EmbedBuilder()
+      .setColor(CONFIG.colors.warn)
+      .setTitle('Aguarde para abrir novo ticket')
+      .setDescription(`⏳ Você precisa aguardar **${remaining}s** para abrir um novo ticket de **${tipo}**.`);
+    return interaction.reply({ embeds: [cdEmbed], ephemeral: true });
   }
 
   // duplicidade
   if (CONFIG.preventDuplicatePerType) {
     const exists = await hasOpenTicketOfType(guild, tipo, user.id);
     if (exists) {
-      return interaction.reply({
-        content: `⚠️ Você já possui um ticket **aberto** de **${tipo}**. Aguarde o atendimento ou feche o existente.`,
-        ephemeral: true
-      });
+      const dupEmbed = new EmbedBuilder()
+        .setColor(CONFIG.colors.warn)
+        .setTitle('Ticket já aberto')
+        .setDescription(`⚠️ Você já possui um ticket **aberto** de **${tipo}**. Aguarde o atendimento ou feche o existente.`);
+      return interaction.reply({ embeds: [dupEmbed], ephemeral: true });
     }
   }
 
-  // Se for ENCOMENDA, abre modal para coletar detalhes
+  // ENCOMENDA → abrir modal para detalhes
   if (tipo === 'encomenda') {
     const modal = new ModalBuilder()
       .setCustomId('modalEncomenda')
@@ -239,17 +267,15 @@ export async function handleSelect(interaction, client) {
       new ActionRowBuilder().addComponents(campoOrcamento)
     );
 
-    // guarda qual tipo foi escolhido na "nonce" do usuário via customId? -> usaremos o estado no tópico ao criar
-    // aqui basta mostrar o modal; no submit criaremos o ticket
     await interaction.showModal(modal);
     return;
   }
 
-  // demais tipos criam direto
+  // Demais tipos criam direto
   await createTicketChannel(interaction, tipo);
 }
 
-export async function handleModalSubmit(interaction, client) {
+export async function handleModalSubmit(interaction) {
   if (interaction.customId !== 'modalEncomenda') return;
 
   const desc = interaction.fields.getTextInputValue('desc')?.trim() || '';
@@ -260,7 +286,7 @@ export async function handleModalSubmit(interaction, client) {
   await createTicketChannel(interaction, 'encomenda', meta);
 }
 
-export async function handleButton(interaction, client) {
+export async function handleButton(interaction) {
   if (interaction.customId === 'fecharTicket') {
     await closeTicket(interaction);
   }

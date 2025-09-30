@@ -9,20 +9,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages
-  ],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
   partials: [Partials.Channel]
 });
 
 client.commands = new Collection();
 
-// Carregar comandos
+// Carrega comandos
 const commandsPath = path.join(__dirname, 'commands');
 const commandFiles = fs.readdirSync(commandsPath).filter(f => f.endsWith('.js'));
 for (const file of commandFiles) {
-  const filePath = path.join(commandsPath, file);
   const command = (await import(`./commands/${file}`)).default;
   client.commands.set(command.data.name, command);
 }
@@ -45,13 +41,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    if (interaction.isButton()) {
-      await handleButton(interaction, client);
+    if (interaction.isModalSubmit()) {
+      await handleModalSubmit(interaction, client);
       return;
     }
 
-    if (interaction.isModalSubmit()) {
-      await handleModalSubmit(interaction, client);
+    if (interaction.isButton()) {
+      await handleButton(interaction, client);
       return;
     }
   } catch (err) {

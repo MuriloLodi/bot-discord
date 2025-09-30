@@ -3,10 +3,9 @@ import { REST, Routes } from 'discord.js';
 import fs from 'node:fs';
 
 const commands = [];
-const commandFiles = fs.readdirSync('./commands').filter(f => f.endsWith('.js'));
-
-for (const file of commandFiles) {
-  const command = (await import(`./commands/${file}`)).default;
+const files = fs.readdirSync('./commands').filter(f => f.endsWith('.js'));
+for (const f of files) {
+  const command = (await import(`./commands/${f}`)).default;
   commands.push(command.data.toJSON());
 }
 
@@ -20,5 +19,5 @@ try {
   );
   console.log('✅ Comandos registrados!');
 } catch (err) {
-  console.error(err);
+  console.error('Erro ao registrar comandos:', err);
 }

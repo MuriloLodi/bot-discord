@@ -1,7 +1,7 @@
 {
   "name": "discord-ticket-bot",
-  "version": "1.0.0",
-  "description": "Bot de tickets completo (Suporte, Encomendas, Parceria) com logs, transcrição, cooldown e modal.",
+  "version": "1.1.0",
+  "description": "Bot de tickets completo (Suporte, Encomendas, Parceria) com embeds, logs, transcrição, cooldown, modal e arquivamento.",
   "main": "index.js",
   "type": "module",
   "scripts": {
